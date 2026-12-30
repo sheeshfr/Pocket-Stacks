@@ -64,7 +64,8 @@ public sealed record CoverSearchHit(
 public sealed record BookMetaSuggestion(
     string Category,
     List<string> Genres,
-    string DeweyCode = ""
+    string DeweyCode = "",
+    string FictionGenre = ""
 );
 
 public static class PiccoFormatsService
@@ -1736,6 +1737,80 @@ public static class PiccoFormatsService
         return Regex.IsMatch(lowerText, pat, RegexOptions.CultureInvariant);
     }
 
+    private static readonly (string GenreCode, string[] Keywords)[] FictionGenreKeywordTable =
+    {
+        ("POE", new[] { "poetry", "poem", "poems", "verse", "sonnet", "sonnets", "haiku", "elegy", "spoken word", "poetics", "lyric poetry" }),
+        ("SCI", new[] { "science fiction", "sci-fi", "scifi", "space opera", "cyberpunk", "steampunk", "dystopian", "dystopia", "post-apocalyptic", "time travel", "first contact", "alien", "aliens", "human-alien", "extraterrestrial", "interstellar", "spacecraft", "astronaut", "astronauts", "hard sf", "solarpunk", "afrofuturism", "robots", "android", "androids", "mecha" }),
+        ("FAN", new[] { "fantasy", "epic fantasy", "high fantasy", "dark fantasy", "urban fantasy", "cozy fantasy", "sword and sorcery", "silkpunk", "magical realism", "fairy tale", "fairy tales", "mythic", "dragons", "wizard", "wizards", "sorcery", "magic", "fae", "elves" }),
+        ("HOR", new[] { "horror", "gothic", "gothic horror", "gothic fiction", "vampire", "vampires", "ghost", "ghosts", "haunted", "supernatural", "occult", "lovecraftian", "cosmic horror", "zombie", "zombies", "werewolf", "macabre", "slasher", "demon", "demons", "dracula" }),
+        ("MYS", new[] { "mystery", "thriller", "detective", "crime", "crime fiction", "noir", "suspense", "espionage", "spy", "whodunit", "murder", "forensic", "legal thriller", "psychological thriller", "medical thriller", "political thriller", "cozy mystery" }),
+        ("HIS", new[] { "historical fiction", "historical", "alternate history", "war fiction", "period drama", "regency", "victorian", "medieval fiction" }),
+        ("ROM", new[] { "romance", "love stories", "love story", "romantic comedy", "rom-com", "romcom", "romantasy", "contemporary romance", "historical romance" }),
+        ("ADV", new[] { "adventure", "action", "western", "westerns", "swashbuckler", "pirates", "sea stories", "pulp", "survival" }),
+        ("HUM", new[] { "humor", "humour", "satire", "satirical", "comedy", "comic fiction", "parody", "farce", "absurdist" }),
+        ("SHT", new[] { "short stories", "short story", "anthology", "anthologies", "graphic novel", "graphic novels", "comics", "comic books", "manga", "plays", "drama", "novelettes" }),
+        ("LIT", new[] { "literary fiction", "literary", "classics", "classic literature", "bildungsroman", "coming of age", "psychological fiction", "domestic fiction", "family saga", "contemporary fiction", "modernist" }),
+    };
+
+    private static readonly HashSet<string> CompositeFictionUmbrellaTags = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "sci-fi & fantasy",
+        "science fiction & fantasy",
+        "fiction & literature",
+        "fantasy & science fiction",
+    };
+
+    public static string InferFictionGenre(IEnumerable<string>? rawSubjects, IEnumerable<string>? genres = null, string title = "")
+    {
+        var scores = new Dictionary<string, int>(StringComparer.Ordinal);
+
+        void ScoreText(string? text, int weight)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return;
+            string trimmed = text.Trim();
+            if (CompositeFictionUmbrellaTags.Contains(trimmed)) return;
+            string lower = trimmed.ToLowerInvariant();
+            if (NoisySubjectTokens.Any(n => lower.Contains(n, StringComparison.Ordinal))) return;
+            foreach (var (code, keys) in FictionGenreKeywordTable)
+            {
+                foreach (string k in keys)
+                {
+                    if (ContainsKeyword(lower, k))
+                    {
+                        scores[code] = scores.TryGetValue(code, out int prev) ? prev + weight : weight;
+                        break;
+                    }
+                }
+            }
+        }
+
+        if (genres is not null)
+        {
+            int idx = 0;
+            foreach (string g in genres)
+            {
+                int w = idx == 0 ? 4 : (idx == 1 ? 3 : 2);
+                ScoreText(g, w);
+                idx++;
+            }
+        }
+
+        if (rawSubjects is not null)
+        {
+            foreach (string s in rawSubjects)
+                ScoreText(s, 2);
+        }
+
+        ScoreText(title, 2);
+
+        if (scores.Count == 0) return "";
+        return scores
+            .OrderByDescending(kv => kv.Value)
+            .ThenBy(kv => FictionGenreCatalog.GetSortOrder(kv.Key))
+            .First()
+            .Key;
+    }
+
     public static string InferDeweyCode(IEnumerable<string> rawSubjects, IEnumerable<string>? rawDdcs, string category, string title = "")
     {
         string bestDdc = PickBestDdc(rawDdcs);
@@ -1840,7 +1915,11 @@ public static class PiccoFormatsService
             category = DeweyDecimalCatalog.InferCategoryFromDewey(dewey);
         }
 
-        return new BookMetaSuggestion(category, genres, dewey);
+        string fictionGenre = string.Equals(category, "Fiction", StringComparison.OrdinalIgnoreCase)
+            ? InferFictionGenre(subjectList, genres, titleHint)
+            : "";
+
+        return new BookMetaSuggestion(category, genres, dewey, fictionGenre);
     }
 
     public static async Task<BookMetaSuggestion?> SuggestBookMetadataAsync(
@@ -1967,7 +2046,8 @@ public static class PiccoFormatsService
         }
 
         BookMetaSuggestion afterAb = ClassifySubjects(allSubjects, allDdcs, cleanTitle);
-        if (!string.IsNullOrEmpty(afterAb.Category) && afterAb.Genres.Count > 0 && !string.IsNullOrEmpty(afterAb.DeweyCode))
+        bool needsFictionGenre = string.Equals(afterAb.Category, "Fiction", StringComparison.OrdinalIgnoreCase) && string.IsNullOrEmpty(afterAb.FictionGenre);
+        if (!string.IsNullOrEmpty(afterAb.Category) && afterAb.Genres.Count > 0 && !string.IsNullOrEmpty(afterAb.DeweyCode) && !needsFictionGenre)
             return afterAb;
 
         // 3. Google Books fallback (free no-key API; great for indie, technical & recent books)

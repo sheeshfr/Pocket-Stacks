@@ -64,8 +64,67 @@ public sealed record FinishedBookRecord(
 public sealed record BookMetaRecord(
     string Category = "",
     List<string>? Genres = null,
-    string DeweyCode = ""
+    string DeweyCode = "",
+    string FictionGenre = ""
 );
+
+public sealed record FictionGenreInfo(
+    string Code,
+    string ShortName,
+    string FullName
+);
+
+public static class FictionGenreCatalog
+{
+    public static readonly IReadOnlyList<FictionGenreInfo> Genres = new[]
+    {
+        new FictionGenreInfo("LIT", "Literary & Classics", "Literary Fiction, Classics & Contemporary"),
+        new FictionGenreInfo("SCI", "Sci-Fi", "Science Fiction, Space Opera & Cyberpunk"),
+        new FictionGenreInfo("FAN", "Fantasy", "Fantasy, Mythic & Cozy Fantasy"),
+        new FictionGenreInfo("HOR", "Horror & Gothic", "Horror, Gothic & Supernatural"),
+        new FictionGenreInfo("MYS", "Mystery & Thriller", "Mystery, Crime, Detective & Thriller"),
+        new FictionGenreInfo("HIS", "Historical", "Historical Fiction & Alternate History"),
+        new FictionGenreInfo("ROM", "Romance", "Romance & Love Stories"),
+        new FictionGenreInfo("ADV", "Action & Adventure", "Action, Adventure & Pulp"),
+        new FictionGenreInfo("HUM", "Humor & Satire", "Humor, Satire & Comedy"),
+        new FictionGenreInfo("POE", "Poetry", "Poetry, Verse & Experimental"),
+        new FictionGenreInfo("SHT", "Short & Drama", "Short Stories, Anthologies, Plays & Comics"),
+    };
+
+    public static string NormalizeCode(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return "";
+        string trimmed = raw.Trim();
+        foreach (FictionGenreInfo g in Genres)
+        {
+            if (string.Equals(trimmed, g.Code, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(trimmed, g.ShortName, StringComparison.OrdinalIgnoreCase))
+            {
+                return g.Code;
+            }
+        }
+        return "";
+    }
+
+    public static FictionGenreInfo? FindGenre(string? rawCode)
+    {
+        string norm = NormalizeCode(rawCode);
+        if (string.IsNullOrEmpty(norm)) return null;
+        return Genres.FirstOrDefault(g => string.Equals(g.Code, norm, StringComparison.Ordinal));
+    }
+
+    public static int GetSortOrder(string? rawCode)
+    {
+        string norm = NormalizeCode(rawCode);
+        if (string.IsNullOrEmpty(norm)) return int.MaxValue;
+        for (int i = 0; i < Genres.Count; i++)
+        {
+            if (string.Equals(Genres[i].Code, norm, StringComparison.Ordinal))
+                return i;
+        }
+        return int.MaxValue;
+    }
+}
 
 public sealed record DeweyClassInfo(
     string Code,
@@ -1567,7 +1626,8 @@ public sealed class PocketLibraryService
                         cat.MetadataByStem[kv.Key] = new BookMetaRecord(
                             NormalizeCategory(kv.Value.Category),
                             NormalizeGenres(kv.Value.Genres),
-                            DeweyDecimalCatalog.NormalizeDeweyCode(kv.Value.DeweyCode)
+                            DeweyDecimalCatalog.NormalizeDeweyCode(kv.Value.DeweyCode),
+                            FictionGenreCatalog.NormalizeCode(kv.Value.FictionGenre)
                         );
                     }
                 }
@@ -1653,11 +1713,14 @@ public sealed class PocketLibraryService
         string stem = SafeStem(filename);
         return catalog.MetadataByStem.TryGetValue(stem, out BookMetaRecord? rec)
             ? rec
-            : new BookMetaRecord("", new List<string>(), "");
+            : new BookMetaRecord("", new List<string>(), "", "");
     }
 
     public string GetBookDeweyClass(LibraryCatalogData catalog, string filename)
         => DeweyDecimalCatalog.GetClassCode(GetBookMeta(catalog, filename).DeweyCode);
+
+    public string GetBookFictionGenre(LibraryCatalogData catalog, string filename)
+        => FictionGenreCatalog.NormalizeCode(GetBookMeta(catalog, filename).FictionGenre);
 
     public bool IsBookFiction(LibraryCatalogData catalog, string filename)
         => string.Equals(GetBookMeta(catalog, filename).Category, "Fiction", StringComparison.OrdinalIgnoreCase);
@@ -1665,10 +1728,10 @@ public sealed class PocketLibraryService
     public void SetBookCategory(string libraryRoot, LibraryCatalogData catalog, string filename, string category)
     {
         BookMetaRecord cur = GetBookMeta(catalog, filename);
-        SetBookMeta(libraryRoot, catalog, filename, category, cur.Genres ?? new List<string>(), null);
+        SetBookMeta(libraryRoot, catalog, filename, category, cur.Genres ?? new List<string>(), null, null);
     }
 
-    public void SetBookMeta(string libraryRoot, LibraryCatalogData catalog, string filename, string category, IEnumerable<string> genres, string? deweyCode = null)
+    public void SetBookMeta(string libraryRoot, LibraryCatalogData catalog, string filename, string category, IEnumerable<string> genres, string? deweyCode = null, string? fictionGenre = null)
     {
         string stem = SafeStem(filename);
         BookMetaRecord? existing = catalog.MetadataByStem.TryGetValue(stem, out BookMetaRecord? r) ? r : null;
@@ -1677,17 +1740,30 @@ public sealed class PocketLibraryService
         string normDewey = deweyCode is null
             ? DeweyDecimalCatalog.NormalizeDeweyCode(existing?.DeweyCode)
             : DeweyDecimalCatalog.NormalizeDeweyCode(deweyCode);
-        if (string.IsNullOrEmpty(normCat) && normGenres.Count == 0 && string.IsNullOrEmpty(normDewey))
+        string normFictionGenre = fictionGenre is null
+            ? FictionGenreCatalog.NormalizeCode(existing?.FictionGenre)
+            : FictionGenreCatalog.NormalizeCode(fictionGenre);
+        if (string.IsNullOrEmpty(normCat) && normGenres.Count == 0 && string.IsNullOrEmpty(normDewey) && string.IsNullOrEmpty(normFictionGenre))
             catalog.MetadataByStem.Remove(stem);
         else
-            catalog.MetadataByStem[stem] = new BookMetaRecord(normCat, normGenres, normDewey);
+            catalog.MetadataByStem[stem] = new BookMetaRecord(normCat, normGenres, normDewey, normFictionGenre);
         SaveCatalog(libraryRoot, catalog);
     }
 
     public void SetBookDewey(string libraryRoot, LibraryCatalogData catalog, string filename, string deweyCode)
     {
         BookMetaRecord cur = GetBookMeta(catalog, filename);
-        SetBookMeta(libraryRoot, catalog, filename, cur.Category, cur.Genres ?? new List<string>(), deweyCode);
+        SetBookMeta(libraryRoot, catalog, filename, cur.Category, cur.Genres ?? new List<string>(), deweyCode, null);
+    }
+
+    public void SetBookFictionGenre(string libraryRoot, LibraryCatalogData catalog, string filename, string fictionGenre)
+    {
+        BookMetaRecord cur = GetBookMeta(catalog, filename);
+        string normGenre = FictionGenreCatalog.NormalizeCode(fictionGenre);
+        string nextCat = string.IsNullOrEmpty(cur.Category) && !string.IsNullOrEmpty(normGenre)
+            ? "Fiction"
+            : cur.Category;
+        SetBookMeta(libraryRoot, catalog, filename, nextCat, cur.Genres ?? new List<string>(), cur.DeweyCode, normGenre);
     }
 
     public BookCollection CreateCollection(string libraryRoot, LibraryCatalogData catalog, string name)

@@ -220,7 +220,7 @@ internal static class Program
 
                     if (sug is not null)
                     {
-                        lib.SetBookMeta(libRoot, catalog, outFn, sug.Category, sug.Genres, sug.DeweyCode);
+                        lib.SetBookMeta(libRoot, catalog, outFn, sug.Category, sug.Genres, sug.DeweyCode, sug.FictionGenre);
                     }
 
                     string coverSrc = (em?.CoverBytes?.Length ?? 0) > 0
@@ -618,11 +618,39 @@ internal static class Program
                         throw new Exception("Expected DeleteCollection to remove collection");
 
                     var ficSug = PiccoFormatsService.ClassifySubjects(new[] { "Accessible book", "Protected DAISY", "Fiction", "Gothic horror", "Vampires" }, new[] { "823.8" });
-                    if (ficSug.Category != "Fiction" || ficSug.DeweyCode != "823.8" || !ficSug.Genres.Any(g => g.Contains("Horror", StringComparison.OrdinalIgnoreCase)))
+                    if (ficSug.Category != "Fiction" || ficSug.DeweyCode != "823.8" || ficSug.FictionGenre != "HOR" || !ficSug.Genres.Any(g => g.Contains("Horror", StringComparison.OrdinalIgnoreCase)))
                         throw new Exception($"Unexpected fiction suggestion: {ficSug}");
                     var nfSug = PiccoFormatsService.ClassifySubjects(new[] { "Philosophy", "Game theory", "Internet Archive", "Non-Fiction" });
-                    if (nfSug.Category != "Nonfiction" || nfSug.Genres.Count == 0 || DeweyDecimalCatalog.GetClassCode(nfSug.DeweyCode) != "100")
+                    if (nfSug.Category != "Nonfiction" || nfSug.Genres.Count == 0 || nfSug.FictionGenre != "" || DeweyDecimalCatalog.GetClassCode(nfSug.DeweyCode) != "100")
                         throw new Exception($"Unexpected nonfiction suggestion: {nfSug}");
+                    if (FictionGenreCatalog.NormalizeCode("poe") != "POE" ||
+                        FictionGenreCatalog.NormalizeCode("Poetry") != "POE" ||
+                        FictionGenreCatalog.NormalizeCode("Sci-Fi") != "SCI" ||
+                        FictionGenreCatalog.NormalizeCode("unknown") != "" ||
+                        FictionGenreCatalog.FindGenre("HOR")?.ShortName != "Horror & Gothic" ||
+                        FictionGenreCatalog.GetSortOrder("LIT") != 0 ||
+                        FictionGenreCatalog.GetSortOrder("POE") <= FictionGenreCatalog.GetSortOrder("HUM") ||
+                        FictionGenreCatalog.GetSortOrder("") != int.MaxValue)
+                        throw new Exception("FictionGenreCatalog normalization/find/sort order failed");
+                    if (PiccoFormatsService.InferFictionGenre(new[] { "Gothic horror", "Vampires" }, null, "Dracula") != "HOR" ||
+                        PiccoFormatsService.InferFictionGenre(new[] { "Sci-Fi & Fantasy" }, new[] { "Fantasy", "Romance", "Cozy" }, "Can't Spell Treason Without Tea") != "FAN" ||
+                        PiccoFormatsService.InferFictionGenre(new[] { "Fiction & Literature", "Sci-Fi & Fantasy" }, new[] { "Fantasy" }, "Seasons of Glass and Iron") != "FAN" ||
+                        PiccoFormatsService.InferFictionGenre(new[] { "Sci-Fi & Fantasy" }, new[] { "Science Fiction", "Adventure Sci-Fi" }, "Elder Race") != "SCI" ||
+                        PiccoFormatsService.InferFictionGenre(new[] { "Hugo Award Winner", "Human-Alien Encounters", "Imaginary Wars And Battles" }, null, "The Three-Body Problem") != "SCI" ||
+                        PiccoFormatsService.InferFictionGenre(new[] { "Poetry", "Verse" }, new[] { "Poetry" }) != "POE" ||
+                        PiccoFormatsService.InferFictionGenre(new[] { "Detective", "Mystery" }) != "MYS" ||
+                        PiccoFormatsService.InferFictionGenre(new[] { "Historical fiction" }) != "HIS" ||
+                        PiccoFormatsService.InferFictionGenre(new[] { "Romance" }) != "ROM" ||
+                        PiccoFormatsService.InferFictionGenre(new[] { "Satire", "Humor" }) != "HUM" ||
+                        PiccoFormatsService.InferFictionGenre(new[] { "Short stories", "Anthology" }) != "SHT" ||
+                        PiccoFormatsService.InferFictionGenre(new[] { "Literary fiction", "Classics" }) != "LIT" ||
+                        PiccoFormatsService.InferFictionGenre(new[] { "Earth", "Heart", "Forward", "Flaw" }, null, "Quiet Morning") != "")
+                        throw new Exception("InferFictionGenre classification or false-positive check failed");
+                    libSvc.SetBookFictionGenre(finLib, reloadedCat, "Dracula.opub", "HOR");
+                    var fgReloaded = libSvc.LoadCatalog(finLib);
+                    if (libSvc.GetBookFictionGenre(fgReloaded, "Dracula.opub") != "HOR" ||
+                        libSvc.GetBookMeta(fgReloaded, "Dracula.opub").FictionGenre != "HOR")
+                        throw new Exception("Catalog FictionGenre round-trip failed");
                     if (DeweyDecimalCatalog.NormalizeDeweyCode("823.80") != "823.8" ||
                         DeweyDecimalCatalog.NormalizeDeweyCode("823/.8") != "823.8" ||
                         DeweyDecimalCatalog.GetClassCode("823.8") != "800" ||

@@ -532,15 +532,27 @@
                       </Grid>
                       <Border Background="{DynamicResource PanelInnerBrush}" BorderBrush="{DynamicResource PanelRowBorderBrush}" BorderThickness="1" CornerRadius="7" Padding="10,9">
                         <StackPanel Spacing="8">
-                          <Grid ColumnDefinitions="*,10,116">
+                          <Grid ColumnDefinitions="116,10,*">
                             <StackPanel Grid.Column="0" Spacing="3">
-                              <TextBlock Text="DEWEY STACK" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource TextMutedBrush}" />
-                              <ComboBox x:Name="DetailDeweyClassCombo" Classes="darkCombo" HorizontalAlignment="Stretch" SelectionChanged="OnDetailDeweyClassChanged" />
+                              <TextBlock Text="SECTION" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource TextMutedBrush}" />
+                              <ComboBox x:Name="DetailCategoryCombo" Classes="darkCombo" HorizontalAlignment="Stretch" SelectionChanged="OnDetailCategoryChanged" />
                             </StackPanel>
-                            <StackPanel Grid.Column="2" Spacing="3">
-                              <TextBlock Text="CALL #" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource TextMutedBrush}" />
-                              <TextBox x:Name="DetailDeweyCodeBox" Classes="darkBox" MinHeight="32" Height="32" Padding="8,4" FontSize="11.5" Watermark="e.g. 823.8" LostFocus="OnDetailDeweyCodeLostFocus" KeyDown="OnDetailDeweyCodeKeyDown" />
-                            </StackPanel>
+                            <Panel Grid.Column="2">
+                              <StackPanel x:Name="DetailFictionStackPanel" Spacing="3" IsVisible="False">
+                                <TextBlock Text="FICTION STACK" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource TextMutedBrush}" />
+                                <ComboBox x:Name="DetailFictionGenreCombo" Classes="darkCombo" HorizontalAlignment="Stretch" SelectionChanged="OnDetailFictionGenreChanged" />
+                              </StackPanel>
+                              <Grid x:Name="DetailDeweyStackPanel" ColumnDefinitions="*,10,96">
+                                <StackPanel Grid.Column="0" Spacing="3">
+                                  <TextBlock Text="DEWEY STACK" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource TextMutedBrush}" />
+                                  <ComboBox x:Name="DetailDeweyClassCombo" Classes="darkCombo" HorizontalAlignment="Stretch" SelectionChanged="OnDetailDeweyClassChanged" />
+                                </StackPanel>
+                                <StackPanel Grid.Column="2" Spacing="3">
+                                  <TextBlock Text="CALL #" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource TextMutedBrush}" />
+                                  <TextBox x:Name="DetailDeweyCodeBox" Classes="darkBox" MinHeight="32" Height="32" Padding="8,4" FontSize="11.5" Watermark="e.g. 128" LostFocus="OnDetailDeweyCodeLostFocus" KeyDown="OnDetailDeweyCodeKeyDown" />
+                                </StackPanel>
+                              </Grid>
+                            </Panel>
                           </Grid>
                           <StackPanel Spacing="3">
                             <TextBlock Text="GENRES / TOPICS" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource TextMutedBrush}" />

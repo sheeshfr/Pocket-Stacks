@@ -54,6 +54,8 @@ public partial class MainWindow : Window
     private const string NonfictionCollectionId = "__nonfiction__";
     private const string DeweyCollectionPrefix = "dewey:";
     private const string UncatalogedCollectionId = "dewey:uncataloged";
+    private const string FictionGenreCollectionPrefix = "fgenre:";
+    private const string FictionUncatalogedCollectionId = "fgenre:uncataloged";
 
     private Dictionary<string, Bitmap> _decodedCoverBitmaps = new(StringComparer.OrdinalIgnoreCase);
     private Dictionary<string, Bitmap> _decodedWallpaperBitmaps = new(StringComparer.OrdinalIgnoreCase);
@@ -67,7 +69,9 @@ public partial class MainWindow : Window
     private string _libCategoryFilter = "all";
     private string _libGenreFilter = "";
     private bool _suppressGenreFilterEvent;
+    private bool _suppressCategoryEvent;
     private bool _suppressDeweyClassEvent;
+    private bool _suppressFictionGenreEvent;
     private bool _stacksSidebarExpanded;
     private string? _promptRenameCollectionId;
     private string? _draggingBookFilename;
@@ -179,7 +183,9 @@ public partial class MainWindow : Window
         if (AppVersionFooterText is not null)
             AppVersionFooterText.Text = $"Pocket Stacks {AppVersionInfo.FormatDisplay(_buildInfo.Version)}";
 
+        PopulateDetailCategoryCombo();
         PopulateDetailDeweyCombo();
+        PopulateDetailFictionGenreCombo();
 
         LibHomePanel.AddHandler(DragDrop.DragEnterEvent, OnLibraryBooksDragEnter);
         LibHomePanel.AddHandler(DragDrop.DragOverEvent, OnLibraryBooksDragOver);
@@ -734,7 +740,9 @@ public partial class MainWindow : Window
             _autoCollapsedSidebar = shouldAutoCollapse;
             ApplySidebarVisualState();
             RenderLibraryHome();
-            if (_currentView == "collection" && string.Equals(_activeCollectionId, NonfictionCollectionId, StringComparison.Ordinal))
+            if (_currentView == "collection" &&
+                (string.Equals(_activeCollectionId, NonfictionCollectionId, StringComparison.Ordinal) ||
+                 string.Equals(_activeCollectionId, FictionCollectionId, StringComparison.Ordinal)))
                 RenderCollectionView();
         }
     }
@@ -875,6 +883,12 @@ public partial class MainWindow : Window
             case "nonfiction":
                 viewTag = "collection";
                 _activeCollectionId = NonfictionCollectionId;
+                _resetCollectionScroll = true;
+                break;
+            case var t when t.StartsWith(FictionGenreCollectionPrefix, StringComparison.Ordinal) ||
+                            t.StartsWith(DeweyCollectionPrefix, StringComparison.Ordinal):
+                viewTag = "collection";
+                _activeCollectionId = t;
                 _resetCollectionScroll = true;
                 break;
             case "artstudio":
@@ -1679,7 +1693,16 @@ public partial class MainWindow : Window
     private Control BuildHomeStackCard(SidebarStackEntry entry)
     {
         List<PiccoBookEntry> stackBooks;
-        if (entry.IsUncataloged)
+        if (entry.TargetId == FictionUncatalogedCollectionId)
+        {
+            stackBooks = _books.Where(b => _library.IsBookFiction(_catalog, b.Filename) && string.IsNullOrEmpty(_library.GetBookFictionGenre(_catalog, b.Filename))).ToList();
+        }
+        else if (entry.IsFictionGenre)
+        {
+            string genreCode = entry.TargetId[FictionGenreCollectionPrefix.Length..];
+            stackBooks = _books.Where(b => _library.IsBookFiction(_catalog, b.Filename) && string.Equals(_library.GetBookFictionGenre(_catalog, b.Filename), genreCode, StringComparison.Ordinal)).ToList();
+        }
+        else if (entry.IsUncataloged)
         {
             stackBooks = _books.Where(b => !_library.IsBookFiction(_catalog, b.Filename) && string.IsNullOrEmpty(_library.GetBookDeweyClass(_catalog, b.Filename))).ToList();
         }
@@ -1759,7 +1782,7 @@ public partial class MainWindow : Window
             });
         }
 
-        string pillLabel = entry.IsDewey ? entry.BadgeText : (entry.IsUncataloged ? "UNCATALOGED" : "CUSTOM");
+        string pillLabel = (entry.IsDewey || entry.IsFictionGenre) ? entry.BadgeText : (entry.IsUncataloged ? "UNCATALOGED" : "CUSTOM");
         var pill = new Border
         {
             Background = ResBrush("PanelInnerBrush", "#121216"),
@@ -2565,6 +2588,13 @@ public partial class MainWindow : Window
             _activeQueuePreviewFilename = null;
             HideTransferQueuePreview(delayMs: 0);
             _library.SetBookCategory(_libraryRoot, _catalog, filename, "Fiction");
+            if (string.IsNullOrEmpty(_library.GetBookFictionGenre(_catalog, filename)))
+            {
+                BookMetaRecord cur = _library.GetBookMeta(_catalog, filename);
+                string inferred = PiccoFormatsService.InferFictionGenre(cur.Genres, cur.Genres, display);
+                if (!string.IsNullOrEmpty(inferred))
+                    _library.SetBookFictionGenre(_libraryRoot, _catalog, filename, inferred);
+            }
             ShowToast($"Moved \"{display}\" to Fiction");
         }
         else if (targetId == NonfictionCollectionId)
@@ -2715,8 +2745,55 @@ public partial class MainWindow : Window
         int Count,
         bool IsDewey,
         bool IsUncataloged,
-        string? CustomId
+        string? CustomId,
+        bool IsFictionGenre = false
     );
+
+    private List<SidebarStackEntry> BuildFictionGenreStackEntries()
+    {
+        var entries = new List<SidebarStackEntry>();
+        int uncatalogedCount = 0;
+        var countsByGenre = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (PiccoBookEntry bk in _books)
+        {
+            if (!_library.IsBookFiction(_catalog, bk.Filename)) continue;
+            string code = _library.GetBookFictionGenre(_catalog, bk.Filename);
+            if (string.IsNullOrEmpty(code)) uncatalogedCount++;
+            else countsByGenre[code] = countsByGenre.TryGetValue(code, out int prev) ? prev + 1 : 1;
+        }
+
+        foreach (FictionGenreInfo g in FictionGenreCatalog.Genres)
+        {
+            if (!countsByGenre.TryGetValue(g.Code, out int count) || count <= 0) continue;
+            entries.Add(new SidebarStackEntry(
+                TargetId: $"{FictionGenreCollectionPrefix}{g.Code}",
+                BadgeText: g.Code,
+                ShortName: g.ShortName,
+                FullTitle: $"{g.Code} · {g.FullName}",
+                Count: count,
+                IsDewey: false,
+                IsUncataloged: false,
+                CustomId: null,
+                IsFictionGenre: true
+            ));
+        }
+
+        if (uncatalogedCount > 0)
+        {
+            entries.Add(new SidebarStackEntry(
+                TargetId: FictionUncatalogedCollectionId,
+                BadgeText: "---",
+                ShortName: "Uncataloged",
+                FullTitle: "Uncataloged Fiction",
+                Count: uncatalogedCount,
+                IsDewey: false,
+                IsUncataloged: true,
+                CustomId: null
+            ));
+        }
+
+        return entries;
+    }
 
     private List<SidebarStackEntry> BuildNonfictionDeweyStackEntries()
     {
@@ -2783,10 +2860,13 @@ public partial class MainWindow : Window
             (
                 FictionCollectionId,
                 "Fiction",
-                "Fiction",
+                "Fiction · Genre Stacks",
                 "M21 5c-1.11-.35-2.33-.5-3.5-.5-1.95 0-4.05.4-5.5 1.5-1.45-1.1-3.55-1.5-5.5-1.5S2.45 4.9 1 6v14.65c0 .25.25.5.5.5.1 0 .15-.05.25-.05C3.1 20.45 5.05 20 6.5 20c1.95 0 4.05.4 5.5 1.5 1.35-.85 3.8-1.5 5.5-1.5 1.65 0 3.35.3 4.75 1.05.1.05.15.05.25.05.25 0 .5-.25.5-.5V6c-.6-.45-1.25-.75-2-1zm0 13.5c-1.1-.35-2.3-.5-3.5-.5-1.7 0-4.15.65-5.5 1.5V8c1.35-.85 3.8-1.5 5.5-1.5 1.2 0 2.4.15 3.5.5v11.5z",
                 true,
-                _currentView == "collection" && string.Equals(_activeCollectionId, FictionCollectionId, StringComparison.Ordinal)
+                _currentView == "collection" && (
+                    string.Equals(_activeCollectionId, FictionCollectionId, StringComparison.Ordinal) ||
+                    string.Equals(_activeCollectionId, FictionUncatalogedCollectionId, StringComparison.Ordinal) ||
+                    (_activeCollectionId?.StartsWith(FictionGenreCollectionPrefix, StringComparison.Ordinal) ?? false))
             ),
             (
                 NonfictionCollectionId,
@@ -2973,17 +3053,21 @@ public partial class MainWindow : Window
 
         bool isQueue = string.Equals(_activeCollectionId, QueueCollectionId, StringComparison.Ordinal);
         bool isFiction = string.Equals(_activeCollectionId, FictionCollectionId, StringComparison.Ordinal);
+        bool isFictionUncataloged = string.Equals(_activeCollectionId, FictionUncatalogedCollectionId, StringComparison.Ordinal);
+        bool isFictionGenre = !isFictionUncataloged && (_activeCollectionId?.StartsWith(FictionGenreCollectionPrefix, StringComparison.Ordinal) ?? false);
+        string fictionGenreCode = isFictionGenre ? _activeCollectionId![FictionGenreCollectionPrefix.Length..] : "";
+        FictionGenreInfo? fictionGenre = isFictionGenre ? FictionGenreCatalog.FindGenre(fictionGenreCode) : null;
         bool isNonfiction = string.Equals(_activeCollectionId, NonfictionCollectionId, StringComparison.Ordinal);
         bool isUncataloged = string.Equals(_activeCollectionId, UncatalogedCollectionId, StringComparison.Ordinal);
         bool isDewey = !isUncataloged && (_activeCollectionId?.StartsWith(DeweyCollectionPrefix, StringComparison.Ordinal) ?? false);
         string deweyClassCode = isDewey ? _activeCollectionId![DeweyCollectionPrefix.Length..] : "";
         DeweyClassInfo? deweyClass = isDewey ? DeweyDecimalCatalog.FindClass(deweyClassCode) : null;
 
-        BookCollection? col = (!isQueue && !isFiction && !isNonfiction && !isUncataloged && !isDewey)
+        BookCollection? col = (!isQueue && !isFiction && !isFictionUncataloged && !isFictionGenre && !isNonfiction && !isUncataloged && !isDewey)
             ? _catalog.Collections.FirstOrDefault(c => string.Equals(c.Id, _activeCollectionId, StringComparison.OrdinalIgnoreCase))
             : null;
 
-        if (!isQueue && !isFiction && !isNonfiction && !isUncataloged && !isDewey && col is null)
+        if (!isQueue && !isFiction && !isFictionUncataloged && !isFictionGenre && !isNonfiction && !isUncataloged && !isDewey && col is null)
         {
             SwitchView("library-home");
             return;
@@ -2993,11 +3077,17 @@ public partial class MainWindow : Window
             SwitchView("library-home");
             return;
         }
+        if (isFictionGenre && fictionGenre is null)
+        {
+            SwitchView("library-home");
+            return;
+        }
 
         string q = (SearchBox?.Text ?? "").Trim();
 
         List<PiccoBookEntry> books;
         int uncatNonfictionCount = 0;
+        int uncatFictionCount = 0;
         if (isQueue)
         {
             var targetStems = new HashSet<string>(_catalog.TransferQueueStems, StringComparer.OrdinalIgnoreCase);
@@ -3006,6 +3096,15 @@ public partial class MainWindow : Window
         else if (isFiction)
         {
             books = _books.Where(b => _library.IsBookFiction(_catalog, b.Filename)).ToList();
+            uncatFictionCount = books.Count(b => string.IsNullOrEmpty(_library.GetBookFictionGenre(_catalog, b.Filename)));
+        }
+        else if (isFictionUncataloged)
+        {
+            books = _books.Where(b => _library.IsBookFiction(_catalog, b.Filename) && string.IsNullOrEmpty(_library.GetBookFictionGenre(_catalog, b.Filename))).ToList();
+        }
+        else if (isFictionGenre)
+        {
+            books = _books.Where(b => _library.IsBookFiction(_catalog, b.Filename) && string.Equals(_library.GetBookFictionGenre(_catalog, b.Filename), fictionGenre!.Code, StringComparison.Ordinal)).ToList();
         }
         else if (isNonfiction)
         {
@@ -3027,7 +3126,7 @@ public partial class MainWindow : Window
         }
 
         bool isCustom = col is not null;
-        ColAutoClassifyBtn.IsVisible = isUncataloged || (isNonfiction && uncatNonfictionCount > 0);
+        ColAutoClassifyBtn.IsVisible = isUncataloged || (isNonfiction && uncatNonfictionCount > 0) || isFictionUncataloged || (isFiction && uncatFictionCount > 0);
         ColRenameBtn.IsVisible = isCustom;
         ColDeleteBtn.IsVisible = isCustom;
         ColClearQueueBtn.IsVisible = isQueue;
@@ -3045,7 +3144,10 @@ public partial class MainWindow : Window
         books = (isDewey || isNonfiction)
             ? books.OrderBy(b => _library.GetBookMeta(_catalog, b.Filename).DeweyCode, StringComparer.Ordinal)
                    .ThenBy(b => b.Title, StringComparer.OrdinalIgnoreCase).ToList()
-            : books.OrderBy(b => b.Title, StringComparer.OrdinalIgnoreCase).ToList();
+            : isFiction
+                ? books.OrderBy(b => FictionGenreCatalog.GetSortOrder(_library.GetBookFictionGenre(_catalog, b.Filename)))
+                       .ThenBy(b => b.Title, StringComparer.OrdinalIgnoreCase).ToList()
+                : books.OrderBy(b => b.Title, StringComparer.OrdinalIgnoreCase).ToList();
 
         if (isQueue)
         {
@@ -3058,6 +3160,16 @@ public partial class MainWindow : Window
         {
             CollectionTitleText.Text = "Fiction";
             CollectionSubtitleText.Text = $"{books.Count} book{(books.Count == 1 ? "" : "s")}";
+        }
+        else if (isFictionUncataloged)
+        {
+            CollectionTitleText.Text = "Uncataloged";
+            CollectionSubtitleText.Text = $"{books.Count} fiction book{(books.Count == 1 ? "" : "s")} without a genre stack";
+        }
+        else if (isFictionGenre)
+        {
+            CollectionTitleText.Text = $"{fictionGenre!.Code} · {fictionGenre.ShortName}";
+            CollectionSubtitleText.Text = $"{fictionGenre.FullName} · {books.Count} book{(books.Count == 1 ? "" : "s")}";
         }
         else if (isNonfiction)
         {
@@ -3084,6 +3196,11 @@ public partial class MainWindow : Window
         {
             var deweyEntries = BuildNonfictionDeweyStackEntries();
             CollectionBooksGrid.Header = deweyEntries.Count > 0 ? BuildDeweyStacksHeader(deweyEntries) : null;
+        }
+        else if (isFiction && string.IsNullOrEmpty(q))
+        {
+            var fictionEntries = BuildFictionGenreStackEntries();
+            CollectionBooksGrid.Header = fictionEntries.Count > 0 ? BuildDeweyStacksHeader(fictionEntries) : null;
         }
         else
         {
@@ -3128,12 +3245,14 @@ public partial class MainWindow : Window
                             Text = isQueue
                                 ? "Drag any book cover onto Transfer Queue in the sidebar — or click Queue for Picco inside a book."
                                 : isFiction
-                                    ? "Drag any book cover onto Fiction in the sidebar — or set its Category inside a book."
-                                    : isNonfiction
-                                        ? "Drag any book cover onto Nonfiction in the sidebar — or set its Category inside a book."
-                                        : isDewey
-                                            ? "Set a book's Dewey Call # inside a book to shelve it here."
-                                            : "Drag any book cover onto this stack in the sidebar — or toggle it inside a book.",
+                                    ? "Drag any book cover onto Fiction in the sidebar — or set its Section inside a book."
+                                    : isFictionGenre || isFictionUncataloged
+                                        ? "Set a book's Fiction Stack inside a book to shelve it here."
+                                        : isNonfiction
+                                            ? "Drag any book cover onto Nonfiction in the sidebar — or set its Section inside a book."
+                                            : isDewey
+                                                ? "Set a book's Dewey Call # inside a book to shelve it here."
+                                                : "Drag any book cover onto this stack in the sidebar — or toggle it inside a book.",
                             FontSize = 12,
                             Foreground = ResBrush("TextMutedBrush", "#A1A1AA"),
                             TextAlignment = TextAlignment.Center,
@@ -3151,12 +3270,12 @@ public partial class MainWindow : Window
 
         CollectionBooksGrid.SetItems(
             books,
-            book => BuildCollectionBookCard(book, isQueue, isCustom, isDewey || isNonfiction, col),
+            book => BuildCollectionBookCard(book, isQueue, isCustom, isDewey || isNonfiction, isFiction || isFictionGenre, col),
             resetScroll: resetScroll
         );
     }
 
-    private Control BuildCollectionBookCard(PiccoBookEntry book, bool isQueue, bool isCustom, bool showDeweyBadge, BookCollection? col)
+    private Control BuildCollectionBookCard(PiccoBookEntry book, bool isQueue, bool isCustom, bool showDeweyBadge, bool showFictionBadge, BookCollection? col)
     {
         var card = BuildBookCard(book, forVirtualizedGrid: true);
         var panel = new Panel { Children = { card } };
@@ -3187,10 +3306,12 @@ public partial class MainWindow : Window
             };
             panel.Children.Add(remBtn);
         }
-        else if (showDeweyBadge)
+        else if (showDeweyBadge || showFictionBadge)
         {
-            string code = _library.GetBookMeta(_catalog, book.Filename).DeweyCode;
-            if (!string.IsNullOrEmpty(code))
+            string badge = showFictionBadge
+                ? _library.GetBookFictionGenre(_catalog, book.Filename)
+                : _library.GetBookMeta(_catalog, book.Filename).DeweyCode;
+            if (!string.IsNullOrEmpty(badge))
             {
                 panel.Children.Add(new Border
                 {
@@ -3205,7 +3326,7 @@ public partial class MainWindow : Window
                     IsHitTestVisible = false,
                     Child = new TextBlock
                     {
-                        Text = code,
+                        Text = badge,
                         FontFamily = new FontFamily("Consolas, monospace"),
                         FontSize = 9.5,
                         FontWeight = FontWeight.Bold,
@@ -3239,12 +3360,19 @@ public partial class MainWindow : Window
 
     private async Task AutoClassifyUncatalogedAsync(Button? triggerBtn)
     {
-        var uncataloged = _books
-            .Where(b => string.IsNullOrEmpty(_library.GetBookDeweyClass(_catalog, b.Filename)))
-            .ToList();
+        bool isFictionMode =
+            string.Equals(_activeCollectionId, FictionCollectionId, StringComparison.Ordinal) ||
+            string.Equals(_activeCollectionId, FictionUncatalogedCollectionId, StringComparison.Ordinal) ||
+            (_activeCollectionId?.StartsWith(FictionGenreCollectionPrefix, StringComparison.Ordinal) ?? false);
+
+        var uncataloged = isFictionMode
+            ? _books.Where(b => _library.IsBookFiction(_catalog, b.Filename) && string.IsNullOrEmpty(_library.GetBookFictionGenre(_catalog, b.Filename))).ToList()
+            : _books.Where(b => !_library.IsBookFiction(_catalog, b.Filename) && string.IsNullOrEmpty(_library.GetBookDeweyClass(_catalog, b.Filename))).ToList();
         if (uncataloged.Count == 0)
         {
-            ShowToast("All books already have Dewey Decimal classes.");
+            ShowToast(isFictionMode
+                ? "All fiction books already have genre stacks."
+                : "All nonfiction books already have Dewey Decimal classes.");
             return;
         }
         string origLabel = triggerBtn?.Content?.ToString() ?? "Auto-Classify All";
@@ -3261,17 +3389,35 @@ public partial class MainWindow : Window
                 if (_appCts.IsCancellationRequested) break;
                 try
                 {
+                    BookMetaRecord cur = _library.GetBookMeta(_catalog, bk.Filename);
+                    if (isFictionMode)
+                    {
+                        string localGenre = PiccoFormatsService.InferFictionGenre(cur.Genres, cur.Genres, bk.Title);
+                        if (!string.IsNullOrEmpty(localGenre))
+                        {
+                            _library.SetBookFictionGenre(_libraryRoot, _catalog, bk.Filename, localGenre);
+                            updated++;
+                            continue;
+                        }
+                    }
+
                     var (isbn, subjects) = TryReadLocalEpubSignals(bk.Filename);
                     BookMetaSuggestion? sug = await PiccoFormatsService.SuggestBookMetadataAsync(
                         bk.Title, bk.Author, _appCts.Token, isbn: isbn, localSubjects: subjects);
                     if (sug is null) continue;
-                    BookMetaRecord cur = _library.GetBookMeta(_catalog, bk.Filename);
                     string nextCat = !string.IsNullOrEmpty(cur.Category) ? cur.Category : sug.Category;
                     var mergedGenres = (cur.Genres ?? new List<string>()).Concat(sug.Genres).ToList();
                     string nextDewey = !string.IsNullOrEmpty(sug.DeweyCode) ? sug.DeweyCode : cur.DeweyCode;
-                    if (!string.IsNullOrEmpty(nextDewey) || nextCat != cur.Category)
+                    string nextFictionGenre = !string.IsNullOrEmpty(cur.FictionGenre)
+                        ? cur.FictionGenre
+                        : (!string.IsNullOrEmpty(sug.FictionGenre)
+                            ? sug.FictionGenre
+                            : PiccoFormatsService.InferFictionGenre(mergedGenres, mergedGenres, bk.Title));
+                    if (isFictionMode
+                        ? !string.IsNullOrEmpty(nextFictionGenre)
+                        : (!string.IsNullOrEmpty(nextDewey) || nextCat != cur.Category))
                     {
-                        _library.SetBookMeta(_libraryRoot, _catalog, bk.Filename, nextCat, mergedGenres, nextDewey);
+                        _library.SetBookMeta(_libraryRoot, _catalog, bk.Filename, nextCat, mergedGenres, nextDewey, isFictionMode ? nextFictionGenre : (string.IsNullOrEmpty(cur.FictionGenre) ? sug.FictionGenre : null));
                         updated++;
                     }
                 }
@@ -3279,7 +3425,13 @@ public partial class MainWindow : Window
             }
             RefreshGenreFilterCombo();
             RenderAllInMemoryViews();
-            ShowToast(updated > 0 ? $"Classified {updated} book{(updated == 1 ? "" : "s")} into Dewey stacks" : "Could not match Dewey classes online — assign manually in Book Detail");
+            ShowToast(updated > 0
+                ? (isFictionMode
+                    ? $"Classified {updated} book{(updated == 1 ? "" : "s")} into Fiction genre stacks"
+                    : $"Classified {updated} book{(updated == 1 ? "" : "s")} into Dewey stacks")
+                : (isFictionMode
+                    ? "Could not match Fiction genres automatically — assign manually in Book Detail"
+                    : "Could not match Dewey classes online — assign manually in Book Detail"));
         }
         finally
         {
@@ -3446,9 +3598,9 @@ public partial class MainWindow : Window
             DetailQueueToggleBtn.Classes.Set("active", isQueued);
         }
 
-        // Local catalog metadata (Dewey Decimal + Genres + Custom Stacks)
+        // Local catalog metadata (Section + Fiction Genre / Dewey Decimal + Genres)
         BookMetaRecord meta = _library.GetBookMeta(_catalog, book.Filename);
-        SyncDetailDeweyControls(meta.DeweyCode);
+        SyncDetailClassificationControls(meta);
         if (MetaGenresBox is not null)
             MetaGenresBox.Text = string.Join(", ", meta.Genres ?? new List<string>());
 
@@ -3526,6 +3678,130 @@ public partial class MainWindow : Window
             SaveDetailGenresFromBox();
             ShowToast("Saved genres/topics");
         }
+    }
+
+    private void PopulateDetailCategoryCombo()
+    {
+        if (DetailCategoryCombo is null) return;
+        _suppressCategoryEvent = true;
+        try
+        {
+            DetailCategoryCombo.Items.Clear();
+            DetailCategoryCombo.Items.Add(new ComboBoxItem { Content = "(Auto)", Tag = "" });
+            DetailCategoryCombo.Items.Add(new ComboBoxItem { Content = "Fiction", Tag = "Fiction" });
+            DetailCategoryCombo.Items.Add(new ComboBoxItem { Content = "Nonfiction", Tag = "Nonfiction" });
+            DetailCategoryCombo.SelectedIndex = 0;
+        }
+        finally
+        {
+            _suppressCategoryEvent = false;
+        }
+    }
+
+    private void PopulateDetailFictionGenreCombo()
+    {
+        if (DetailFictionGenreCombo is null) return;
+        _suppressFictionGenreEvent = true;
+        try
+        {
+            DetailFictionGenreCombo.Items.Clear();
+            DetailFictionGenreCombo.Items.Add(new ComboBoxItem { Content = "(Uncataloged)", Tag = "" });
+            foreach (FictionGenreInfo g in FictionGenreCatalog.Genres)
+            {
+                DetailFictionGenreCombo.Items.Add(new ComboBoxItem
+                {
+                    Content = $"{g.Code} – {g.ShortName}",
+                    Tag = g.Code
+                });
+            }
+            DetailFictionGenreCombo.SelectedIndex = 0;
+        }
+        finally
+        {
+            _suppressFictionGenreEvent = false;
+        }
+    }
+
+    private void SyncDetailClassificationControls(BookMetaRecord meta)
+    {
+        bool isFiction = string.Equals(meta.Category, "Fiction", StringComparison.OrdinalIgnoreCase);
+
+        if (DetailCategoryCombo is not null)
+        {
+            _suppressCategoryEvent = true;
+            try
+            {
+                int idx = meta.Category switch
+                {
+                    "Fiction" => 1,
+                    "Nonfiction" => 2,
+                    _ => 0
+                };
+                DetailCategoryCombo.SelectedIndex = idx;
+            }
+            finally
+            {
+                _suppressCategoryEvent = false;
+            }
+        }
+
+        if (DetailFictionStackPanel is not null) DetailFictionStackPanel.IsVisible = isFiction;
+        if (DetailDeweyStackPanel is not null) DetailDeweyStackPanel.IsVisible = !isFiction;
+
+        SyncDetailDeweyControls(meta.DeweyCode);
+        SyncDetailFictionGenreControls(meta.FictionGenre);
+        Dispatcher.UIThread.Post(SyncDetailCoverHeight, DispatcherPriority.Render);
+    }
+
+    private void SyncDetailFictionGenreControls(string? fictionGenre)
+    {
+        if (DetailFictionGenreCombo is null) return;
+        string norm = FictionGenreCatalog.NormalizeCode(fictionGenre);
+        _suppressFictionGenreEvent = true;
+        try
+        {
+            int idx = 0;
+            for (int i = 0; i < DetailFictionGenreCombo.Items.Count; i++)
+            {
+                if (DetailFictionGenreCombo.Items[i] is ComboBoxItem cbi &&
+                    string.Equals(cbi.Tag?.ToString(), norm, StringComparison.Ordinal))
+                {
+                    idx = i;
+                    break;
+                }
+            }
+            DetailFictionGenreCombo.SelectedIndex = idx;
+        }
+        finally
+        {
+            _suppressFictionGenreEvent = false;
+        }
+    }
+
+    private void OnDetailCategoryChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressCategoryEvent || _activeBook is null || DetailCategoryCombo is null) return;
+        string picked = ComboTag(DetailCategoryCombo, "");
+        _library.SetBookCategory(_libraryRoot, _catalog, _activeBook.Filename, picked);
+        if (string.Equals(picked, "Fiction", StringComparison.OrdinalIgnoreCase) &&
+            string.IsNullOrEmpty(_library.GetBookFictionGenre(_catalog, _activeBook.Filename)))
+        {
+            BookMetaRecord cur = _library.GetBookMeta(_catalog, _activeBook.Filename);
+            string inferred = PiccoFormatsService.InferFictionGenre(cur.Genres, cur.Genres, _activeBook.Title);
+            if (!string.IsNullOrEmpty(inferred))
+                _library.SetBookFictionGenre(_libraryRoot, _catalog, _activeBook.Filename, inferred);
+        }
+        SyncDetailClassificationControls(_library.GetBookMeta(_catalog, _activeBook.Filename));
+        RenderAllInMemoryViews();
+    }
+
+    private void OnDetailFictionGenreChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressFictionGenreEvent || _activeBook is null || DetailFictionGenreCombo is null) return;
+        string picked = ComboTag(DetailFictionGenreCombo, "");
+        _library.SetBookFictionGenre(_libraryRoot, _catalog, _activeBook.Filename, picked);
+        SyncDetailFictionGenreControls(picked);
+        RenderAllInMemoryViews();
     }
 
     private void PopulateDetailDeweyCombo()
@@ -3704,6 +3980,9 @@ public partial class MainWindow : Window
                 if (target.View == "collection" && !string.IsNullOrEmpty(target.CollectionId))
                 {
                     if (target.CollectionId == QueueCollectionId ||
+                        target.CollectionId == FictionCollectionId ||
+                        target.CollectionId == NonfictionCollectionId ||
+                        target.CollectionId.StartsWith(FictionGenreCollectionPrefix, StringComparison.Ordinal) ||
                         target.CollectionId.StartsWith(DeweyCollectionPrefix, StringComparison.Ordinal) ||
                         _catalog.Collections.Any(c => string.Equals(c.Id, target.CollectionId, StringComparison.OrdinalIgnoreCase)))
                     {
@@ -4785,7 +5064,8 @@ public partial class MainWindow : Window
             {
                 if (_appCts.IsCancellationRequested) break;
                 BookMetaRecord existing = _library.GetBookMeta(_catalog, bk.Filename);
-                if (!string.IsNullOrEmpty(existing.Category) && existing.Genres is { Count: > 0 } && !string.IsNullOrEmpty(existing.DeweyCode)) continue;
+                if (!string.IsNullOrEmpty(existing.Category) && existing.Genres is { Count: > 0 } && !string.IsNullOrEmpty(existing.DeweyCode) &&
+                    (!string.Equals(existing.Category, "Fiction", StringComparison.OrdinalIgnoreCase) || !string.IsNullOrEmpty(existing.FictionGenre))) continue;
                 try
                 {
                     importedSignals.TryGetValue(bk.Filename, out var sig);
@@ -4795,9 +5075,12 @@ public partial class MainWindow : Window
                     string nextCat = !string.IsNullOrEmpty(existing.Category) ? existing.Category : sug.Category;
                     var mergedGenres = (existing.Genres ?? new List<string>()).Concat(sug.Genres).ToList();
                     string nextDewey = !string.IsNullOrEmpty(existing.DeweyCode) ? existing.DeweyCode : sug.DeweyCode;
+                    string nextFictionGenre = !string.IsNullOrEmpty(existing.FictionGenre)
+                        ? existing.FictionGenre
+                        : sug.FictionGenre;
                     Dispatcher.UIThread.Post(() =>
                     {
-                        _library.SetBookMeta(_libraryRoot, _catalog, bk.Filename, nextCat, mergedGenres, nextDewey);
+                        _library.SetBookMeta(_libraryRoot, _catalog, bk.Filename, nextCat, mergedGenres, nextDewey, nextFictionGenre);
                         RefreshGenreFilterCombo();
                         RenderBookCards();
                         RenderSidebarCollections();
