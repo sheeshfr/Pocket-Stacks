@@ -277,7 +277,7 @@ def upload_release(repo, version, tag, notes):
         "#### Windows Install\n"
         f"Download `{manifest['windowsAssetName']}`, extract anywhere, and run **`PocketShelf.exe`** (self-contained, no .NET install required).\n\n"
         "#### What's Included\n"
-        "- **Stacks Home, Fiction & Nonfiction**: 15-latest `Stacks` home grid, dedicated **Fiction** & **Nonfiction** sidebar subtabs (`800 Literature` separated from Fiction), online DDC auto-classification, custom stacks & drag-and-drop re-shelving\n"
+        "- **Fiction Genre Stacks & Nonfiction Dewey Stacks**: 15-latest `Stacks` home grid, dedicated **Fiction** (`LIT`, `SCI`, `FAN`, `HOR`, `MYS`, `HIS`, `ROM`, `ADV`, `HUM`, `POE`, `SHT`) & **Nonfiction** (DDS `000`–`900`) sidebar subtabs with 2-column stack header cards, monospace badges, word-boundary auto-classification, unified Section + stack switcher in Book Detail, custom stacks & drag-and-drop re-shelving\n"
         "- **Viewport Virtualization**: Custom `VirtualizedCardGrid` with overscan buffering and lazy cover/image decoding so large libraries stay instant\n"
         "- **Visual Reader Studio & Offline Settings Queueing**: Live `480×800` E-Ink bezel preview with real `.ttf` font rendering, 5 one-click reading profiles, and automatic sync on reconnect\n"
         "- **Reading State & Streak Vault + Books Finished**: Automatic `library/vault/` backups, Finish/Reset controls, dedicated **Books Finished** view (`≥ 98%`), and Sync **Auto-Hygiene**\n"
